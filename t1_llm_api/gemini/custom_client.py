@@ -36,15 +36,25 @@ class CustomGeminiAIClient(AIClient):
             Uses 'x-goog-api-key' header for authentication.
             Response candidates contain content parts that are concatenated.
         """
-        #TODO:
-        # https://ai.google.dev/gemini-api/docs/text-generation
-        # - Prepare headers with api key and content type
-        # - Add System prompt
-        # - Execute post request to AI API (use `requests`)
-        # - Parse response
-        # - Print response to console
-        # - Return ASSISTANT message
-        raise NotImplementedError
+        url = f"{self._endpoint}/{self._model_name}:generateContent"
+        headers = {
+            "x-goog-api-key": self._api_key,
+            "Content-Type": "application/json",
+        }
+        request_data = self._request_body(messages, **kwargs)
+
+        response = requests.post(url=url, headers=headers, json=request_data)
+
+        if response.status_code != 200:
+            raise Exception(f"HTTP {response.status_code}: {response.text}")
+
+        candidates = response.json().get("candidates", [])
+        if not candidates:
+            raise ValueError("No candidates present in the response")
+
+        content = self._candidate_text(candidates[0])
+        print(content)
+        return Message(Role.ASSISTANT, content)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -66,13 +76,53 @@ class CustomGeminiAIClient(AIClient):
             Each SSE chunk contains candidates with content parts.
             Each text chunk is printed to stdout as it arrives.
         """
-        #TODO:
-        # https://ai.google.dev/gemini-api/docs/text-generation
-        # - Prepare headers with api key and content type
-        # - Add System prompt
-        # - Execute post request to AI API (use `aiohttp`)
-        # - Handle stream with chunks
-        # - Parse response
-        # - Print chunks to console
-        # - Return ASSISTANT message
-        raise NotImplementedError
+        url = f"{self._endpoint}/{self._model_name}:streamGenerateContent?alt=sse"
+        headers = {
+            "x-goog-api-key": self._api_key,
+            "Content-Type": "application/json",
+        }
+        request_data = self._request_body(messages, **kwargs)
+
+        contents = []
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url=url, headers=headers, json=request_data) as response:
+                if response.status != 200:
+                    raise Exception(f"HTTP {response.status}: {await response.text()}")
+
+                # SSE: every line `data: {...}` is a full GenerateContentResponse with a piece of the text
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data: "):
+                        continue
+
+                    chunk = json.loads(line[len("data: "):])
+                    candidates = chunk.get("candidates", [])
+                    if not candidates:
+                        continue
+                    text = self._candidate_text(candidates[0])
+                    if text:
+                        print(text, end="", flush=True)
+                        contents.append(text)
+        print()
+
+        return Message(Role.ASSISTANT, "".join(contents))
+
+    def _request_body(self, messages: list[Message], **kwargs) -> dict:
+        return {
+            "systemInstruction": {"parts": [{"text": self._system_prompt}]},
+            # Gemini knows only `user` and `model` roles (assistant -> model)
+            "contents": [
+                {
+                    "role": "model" if message.role == Role.ASSISTANT else "user",
+                    "parts": [{"text": message.content}],
+                }
+                for message in messages
+            ],
+            "generationConfig": {"maxOutputTokens": kwargs.get("max_tokens", 1024)},
+        }
+
+    @staticmethod
+    def _candidate_text(candidate: dict) -> str:
+        parts = candidate.get("content", {}).get("parts", [])
+        # Skip thought summaries, keep only the answer text
+        return "".join(part.get("text", "") for part in parts if not part.get("thought"))

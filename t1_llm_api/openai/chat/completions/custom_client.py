@@ -35,15 +35,31 @@ class CustomOpenAIClient(BaseOpenAIClient):
             The system prompt is automatically prepended to the messages.
             The response is printed to stdout before being returned.
         """
-        #TODO:
-        # https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-        # - Prepare headers with authorization and content type
-        # - Prepare message history with System prompt
-        # - Execute post request to AI API (use `requests`)
-        # - Parse response
-        # - Print response to console
-        # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {
+            "Authorization": self._api_key,
+            "Content-Type": "application/json",
+        }
+        request_data = {
+            "model": self._model_name,
+            "messages": [
+                {"role": Role.SYSTEM.value, "content": self._system_prompt},
+                *[message.to_dict() for message in messages],
+            ],
+            **kwargs
+        }
+
+        response = requests.post(url=self._endpoint, headers=headers, json=request_data)
+
+        if response.status_code != 200:
+            raise Exception(f"HTTP {response.status_code}: {response.text}")
+
+        choices = response.json().get("choices", [])
+        if not choices:
+            raise ValueError("No Choice has been present in the response")
+
+        content = choices[0].get("message", {}).get("content")
+        print(content)
+        return Message(Role.ASSISTANT, content)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -64,13 +80,43 @@ class CustomOpenAIClient(BaseOpenAIClient):
             Each token is printed to stdout as it arrives.
             Uses Server-Sent Events (SSE) format where each line starts with "data: ".
         """
-        #TODO:
-        # https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create (Streaming tab)
-        # - Prepare headers with authorization and content type
-        # - Prepare message history with System prompt
-        # - Execute post request to AI API (use `aihttp`)
-        # - Handle stream with chunks
-        # - Parse response
-        # - Print chunks to console
-        # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {
+            "Authorization": self._api_key,
+            "Content-Type": "application/json",
+        }
+        request_data = {
+            "model": self._model_name,
+            "messages": [
+                {"role": Role.SYSTEM.value, "content": self._system_prompt},
+                *[message.to_dict() for message in messages],
+            ],
+            "stream": True,
+            **kwargs
+        }
+
+        contents = []
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url=self._endpoint, headers=headers, json=request_data) as response:
+                if response.status != 200:
+                    raise Exception(f"HTTP {response.status}: {await response.text()}")
+
+                # SSE: every event is a line `data: {...json chunk...}`, the stream ends with `data: [DONE]`
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    data = line[len("data: "):]
+                    if data == "[DONE]":
+                        break
+
+                    chunk = json.loads(data)
+                    choices = chunk.get("choices", [])
+                    if not choices:
+                        continue
+                    delta_content = choices[0].get("delta", {}).get("content")
+                    if delta_content:
+                        print(delta_content, end="", flush=True)
+                        contents.append(delta_content)
+        print()
+
+        return Message(Role.ASSISTANT, "".join(contents))
